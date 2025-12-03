@@ -1,0 +1,417 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D 地球-月球-太陽 互動模擬</title>
+    <!-- Tailwind CSS for UI -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Three.js -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <!-- OrbitControls -->
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; color: white; font-family: 'Noto Sans TC', sans-serif; }
+        #canvas-container { width: 100vw; height: 100vh; display: block; }
+        
+        /* Custom UI Style Overrides */
+        .glass-panel {
+            background: rgba(20, 20, 30, 0.7);
+            backdrop-filter: blur(10px);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: 12px;
+        }
+        
+        button:active {
+            transform: scale(0.95);
+        }
+    </style>
+</head>
+<body>
+
+    <!-- UI Overlay -->
+    <div class="absolute top-4 left-4 z-10 glass-panel p-4 w-64 text-white shadow-xl">
+        <h1 class="text-xl font-bold mb-2 text-yellow-400">🌞 地球與月球模擬</h1>
+        <p class="text-xs text-gray-300 mb-4">拖曳旋轉視角，滾輪縮放。<br>觀察光影變化以看見月相。</p>
+        
+        <!-- 視角切換按鈕 -->
+        <button id="btn-view" class="w-full mb-4 bg-blue-600 hover:bg-blue-500 text-white font-bold py-2 px-4 rounded transition border border-blue-400 shadow-lg flex items-center justify-center gap-2">
+            <span>🔭</span> <span id="view-text">視角：太陽中心</span>
+        </button>
+
+        <div class="flex space-x-2 mb-4">
+            <button id="btn-play" class="flex-1 bg-green-600 hover:bg-green-500 text-white font-bold py-1 px-2 rounded transition">
+                播放
+            </button>
+            <button id="btn-pause" class="flex-1 bg-yellow-600 hover:bg-yellow-500 text-white font-bold py-1 px-2 rounded transition hidden">
+                暫停
+            </button>
+            <button id="btn-reset" class="flex-1 bg-red-600 hover:bg-red-500 text-white font-bold py-1 px-2 rounded transition">
+                重置
+            </button>
+        </div>
+
+        <div class="mb-2">
+            <label class="block text-sm font-bold mb-1">模擬速度: <span id="speed-val" class="text-blue-300">1.0</span>x</label>
+            <input type="range" id="speed-slider" min="0" max="5" step="0.1" value="1" class="w-full cursor-pointer h-2 bg-gray-700 rounded-lg appearance-none">
+        </div>
+
+        <div class="mt-4 border-t border-gray-600 pt-2">
+            <div class="flex items-center space-x-2 text-sm">
+                <span class="w-3 h-3 rounded-full bg-yellow-400 inline-block shadow-[0_0_5px_rgba(250,204,21,0.8)]"></span>
+                <span>太陽 (光源)</span>
+            </div>
+            <div class="flex items-center space-x-2 text-sm mt-1">
+                <span class="w-3 h-3 rounded-full bg-blue-500 inline-block"></span>
+                <span>地球 (自轉+公轉)</span>
+            </div>
+            <div class="flex items-center space-x-2 text-sm mt-1">
+                <span class="w-3 h-3 rounded-full bg-gray-400 inline-block"></span>
+                <span>月球 (繞地)</span>
+            </div>
+        </div>
+    </div>
+
+    <!-- 視角提示 (螢幕下方) -->
+    <div id="view-hint" class="absolute bottom-8 left-0 right-0 text-center text-white text-lg font-bold pointer-events-none opacity-0 transition-opacity duration-500 text-shadow">
+        目前視角：從地球看月球 (月相觀測模式)
+    </div>
+
+    <!-- 3D Canvas -->
+    <div id="canvas-container"></div>
+
+    <script>
+        // --- 設定與變數 ---
+        let scene, camera, renderer, controls;
+        let sunMesh, earthMesh, moonMesh, starsMesh;
+        let earthSystemGroup, moonSystemGroup; // 用於處理軌道層級
+        
+        // 動畫狀態
+        let isPlaying = true;
+        let simulationSpeed = 1.0;
+        let time = 0;
+        
+        // 視角模式: 0 = 太陽中心, 1 = 跟隨地球, 2 = 地球視角(看月球)
+        let viewMode = 0; 
+
+        // 參數 (為了視覺效果，比例並非真實天文比例)
+        const ORBIT_RADIUS_EARTH = 30; // 地球繞日半徑
+        const ORBIT_RADIUS_MOON = 6;   // 月球繞地半徑
+        const SIZE_SUN = 4;
+        const SIZE_EARTH = 1.5;
+        const SIZE_MOON = 0.5;
+
+        // 初始化
+        function init() {
+            // 1. 場景
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x050508); // 深空黑
+            // 添加一點點環境光，避免背光面完全死黑
+            const ambientLight = new THREE.AmbientLight(0x333333); 
+            scene.add(ambientLight);
+
+            // 2. 相機
+            camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.set(0, 40, 60);
+
+            // 3. 渲染器
+            const container = document.getElementById('canvas-container');
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.shadowMap.enabled = true; // 啟用陰影
+            renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+            container.appendChild(renderer.domElement);
+
+            // 4. 控制器
+            controls = new THREE.OrbitControls(camera, renderer.domElement);
+            controls.enableDamping = true;
+            controls.dampingFactor = 0.05;
+
+            // --- 建立物體 ---
+
+            // A. 太陽 (光源中心)
+            const sunGeometry = new THREE.SphereGeometry(SIZE_SUN, 32, 32);
+            const sunMaterial = new THREE.MeshBasicMaterial({ color: 0xFFFF00 });
+            sunMesh = new THREE.Mesh(sunGeometry, sunMaterial);
+            scene.add(sunMesh);
+
+            // 太陽光 (PointLight)
+            const sunLight = new THREE.PointLight(0xFFFFFF, 1.5, 300);
+            sunLight.position.set(0, 0, 0);
+            sunLight.castShadow = true;
+            sunLight.shadow.mapSize.width = 2048;
+            sunLight.shadow.mapSize.height = 2048;
+            scene.add(sunLight);
+            
+            // 太陽光暈
+            const glowGeo = new THREE.SphereGeometry(SIZE_SUN * 1.5, 32, 32);
+            const glowMat = new THREE.MeshBasicMaterial({ 
+                color: 0xFFAA00, 
+                transparent: true, 
+                opacity: 0.15,
+                side: THREE.BackSide
+            });
+            const glowMesh = new THREE.Mesh(glowGeo, glowMat);
+            scene.add(glowMesh);
+
+            // B. 地球系統 (包含地球和月球軌道中心)
+            earthSystemGroup = new THREE.Group();
+            scene.add(earthSystemGroup);
+
+            // 地球
+            const earthGeometry = new THREE.SphereGeometry(SIZE_EARTH, 32, 32);
+            const earthMaterial = new THREE.MeshPhongMaterial({ 
+                color: 0x2233FF, 
+                emissive: 0x112244,
+                specular: 0x555555,
+                shininess: 10
+            });
+            earthMesh = new THREE.Mesh(earthGeometry, earthMaterial);
+            earthMesh.castShadow = true;
+            earthMesh.receiveShadow = true;
+            earthSystemGroup.add(earthMesh);
+
+            // C. 月球系統 (以地球為中心)
+            moonSystemGroup = new THREE.Group();
+            earthSystemGroup.add(moonSystemGroup);
+
+            // 月球
+            const moonGeometry = new THREE.SphereGeometry(SIZE_MOON, 32, 32);
+            const moonMaterial = new THREE.MeshPhongMaterial({ 
+                color: 0xDDDDDD,
+                shininess: 0 
+            });
+            moonMesh = new THREE.Mesh(moonGeometry, moonMaterial);
+            moonMesh.castShadow = true;
+            moonMesh.receiveShadow = true;
+            moonSystemGroup.add(moonMesh);
+
+            // D. 軌道線 (視覺輔助)
+            createOrbitLine(ORBIT_RADIUS_EARTH, 0x444444, scene); // 地球軌道
+            const moonOrbitLine = createOrbitLine(ORBIT_RADIUS_MOON, 0x666666, null); 
+            moonOrbitLine.rotation.x = Math.PI / 2; 
+            earthSystemGroup.add(moonOrbitLine);
+
+            // E. 星空背景
+            createStars();
+
+            // 事件監聽
+            window.addEventListener('resize', onWindowResize);
+            setupUI();
+
+            // 初始位置設定
+            updatePositions();
+            
+            // 開始迴圈
+            animate();
+        }
+
+        // 建立軌道線輔助函數
+        function createOrbitLine(radius, color, parent) {
+            const points = [];
+            for (let i = 0; i <= 64; i++) {
+                const angle = (i / 64) * Math.PI * 2;
+                points.push(new THREE.Vector3(Math.cos(angle) * radius, 0, Math.sin(angle) * radius));
+            }
+            const geometry = new THREE.BufferGeometry().setFromPoints(points);
+            const material = new THREE.LineBasicMaterial({ color: color, transparent: true, opacity: 0.3 });
+            const line = new THREE.LineLoop(geometry, material);
+            
+            if (parent) {
+                parent.add(line);
+            }
+            return line;
+        }
+
+        // 建立星空
+        function createStars() {
+            const starsGeometry = new THREE.BufferGeometry();
+            const starsCount = 2000;
+            const posArray = new Float32Array(starsCount * 3);
+            for(let i = 0; i < starsCount * 3; i++) {
+                posArray[i] = (Math.random() - 0.5) * 800;
+            }
+            starsGeometry.setAttribute('position', new THREE.BufferAttribute(posArray, 3));
+            const starsMaterial = new THREE.PointsMaterial({
+                size: 0.5,
+                color: 0xffffff,
+                transparent: true,
+                opacity: 0.8
+            });
+            starsMesh = new THREE.Points(starsGeometry, starsMaterial);
+            scene.add(starsMesh);
+        }
+
+        function setupUI() {
+            const btnPlay = document.getElementById('btn-play');
+            const btnPause = document.getElementById('btn-pause');
+            const btnReset = document.getElementById('btn-reset');
+            const slider = document.getElementById('speed-slider');
+            const speedVal = document.getElementById('speed-val');
+            
+            // 視角切換控制
+            const btnView = document.getElementById('btn-view');
+            const viewText = document.getElementById('view-text');
+            const viewHint = document.getElementById('view-hint');
+
+            btnView.addEventListener('click', () => {
+                // 循環切換模式: 0 -> 1 -> 2 -> 0
+                viewMode = (viewMode + 1) % 3;
+                
+                if (viewMode === 0) {
+                    // 太陽中心
+                    viewText.textContent = "視角：太陽中心";
+                    btnView.className = "w-full mb-4 bg-blue-600 hover:bg-blue-500 text-white font-bold py-2 px-4 rounded transition border border-blue-400 shadow-lg flex items-center justify-center gap-2";
+                    controls.enabled = true;
+                    controls.reset();
+                    camera.position.set(0, 40, 60);
+                    viewHint.style.opacity = '0';
+                } 
+                else if (viewMode === 1) {
+                    // 跟隨地球
+                    viewText.textContent = "視角：跟隨地球";
+                    btnView.className = "w-full mb-4 bg-purple-600 hover:bg-purple-500 text-white font-bold py-2 px-4 rounded transition border border-purple-400 shadow-lg flex items-center justify-center gap-2";
+                    controls.enabled = true;
+                    // 拉近鏡頭
+                    const earthPos = earthSystemGroup.position;
+                    camera.position.set(earthPos.x + 10, earthPos.y + 5, earthPos.z + 10);
+                    controls.target.copy(earthPos);
+                    viewHint.style.opacity = '0';
+                }
+                else if (viewMode === 2) {
+                    // 地球視角 (看月球)
+                    viewText.textContent = "視角：地球看出去";
+                    btnView.className = "w-full mb-4 bg-green-600 hover:bg-green-500 text-white font-bold py-2 px-4 rounded transition border border-green-400 shadow-lg flex items-center justify-center gap-2";
+                    // 鎖定控制，因為程式碼會強制接管相機位置和角度
+                    controls.enabled = false;
+                    viewHint.style.opacity = '1';
+                }
+            });
+
+            function togglePlay(play) {
+                isPlaying = play;
+                if(play) {
+                    btnPlay.classList.add('hidden');
+                    btnPause.classList.remove('hidden');
+                } else {
+                    btnPlay.classList.remove('hidden');
+                    btnPause.classList.add('hidden');
+                }
+            }
+
+            btnPlay.addEventListener('click', () => togglePlay(true));
+            btnPause.addEventListener('click', () => togglePlay(false));
+            
+            btnReset.addEventListener('click', () => {
+                time = 0;
+                simulationSpeed = 1.0;
+                slider.value = 1.0;
+                speedVal.textContent = "1.0";
+                
+                // 重置時如果不處於特殊視角，重置相機
+                if(viewMode === 0) {
+                     controls.reset();
+                } else if (viewMode === 1) {
+                    // 如果在跟隨模式，重置後需要把鏡頭拉回新的地球起點
+                    const earthPos = new THREE.Vector3(ORBIT_RADIUS_EARTH, 0, 0); // 假設時間0的位置
+                    camera.position.set(earthPos.x + 10, earthPos.y + 5, earthPos.z + 10);
+                    controls.target.copy(earthPos);
+                }
+                // 地球視角不需要特殊處理，因為 animate 會自動校正
+                
+                togglePlay(true);
+                updatePositions();
+            });
+
+            slider.addEventListener('input', (e) => {
+                simulationSpeed = parseFloat(e.target.value);
+                speedVal.textContent = simulationSpeed.toFixed(1);
+            });
+        }
+
+        function updatePositions() {
+            const oldEarthPos = earthSystemGroup.position.clone();
+
+            // 1. 地球繞日
+            const earthOrbitSpeed = 0.005; 
+            const earthAngle = time * earthOrbitSpeed;
+            
+            earthSystemGroup.position.x = Math.cos(earthAngle) * ORBIT_RADIUS_EARTH;
+            earthSystemGroup.position.z = Math.sin(earthAngle) * ORBIT_RADIUS_EARTH;
+
+            // 2. 處理視角邏輯
+            if (viewMode === 1) {
+                // --- 跟隨地球模式 ---
+                const newEarthPos = earthSystemGroup.position;
+                const dx = newEarthPos.x - oldEarthPos.x;
+                const dz = newEarthPos.z - oldEarthPos.z;
+
+                if (isPlaying) {
+                    camera.position.x += dx;
+                    camera.position.z += dz;
+                    controls.target.copy(newEarthPos);
+                }
+            } else if (viewMode === 2) {
+                // --- 地球看月球模式 (新增) ---
+                // 將相機強制設定在地球位置 (稍微往上一點，避免穿模)
+                const earthPos = earthSystemGroup.position;
+                camera.position.set(earthPos.x, earthPos.y + SIZE_EARTH + 0.5, earthPos.z);
+                
+                // 讓相機看向月球
+                // 注意：必須使用世界座標 (World Position)
+                const moonWorldPos = new THREE.Vector3();
+                moonMesh.getWorldPosition(moonWorldPos);
+                camera.lookAt(moonWorldPos);
+            }
+
+            // 3. 地球自轉
+            earthMesh.rotation.y += 0.02 * simulationSpeed;
+
+            // 4. 月球繞地
+            const moonOrbitSpeed = earthOrbitSpeed * 12; 
+            const moonAngle = time * moonOrbitSpeed;
+
+            moonMesh.position.x = Math.cos(moonAngle) * ORBIT_RADIUS_MOON;
+            moonMesh.position.z = Math.sin(moonAngle) * ORBIT_RADIUS_MOON;
+            
+            // 潮汐鎖定模擬
+            moonMesh.rotation.y = moonAngle + Math.PI; 
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+
+            if (isPlaying) {
+                time += simulationSpeed;
+                updatePositions();
+            } else {
+                // 暫停時也要更新相機邏輯，避免切換視角時畫面跳掉
+                // 尤其是從模式0切到模式2時
+                if (viewMode === 2) {
+                    const earthPos = earthSystemGroup.position;
+                    camera.position.set(earthPos.x, earthPos.y + SIZE_EARTH + 0.5, earthPos.z);
+                    const moonWorldPos = new THREE.Vector3();
+                    moonMesh.getWorldPosition(moonWorldPos);
+                    camera.lookAt(moonWorldPos);
+                } else if (viewMode === 1) {
+                    controls.target.copy(earthSystemGroup.position);
+                }
+            }
+
+            controls.update();
+            renderer.render(scene, camera);
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        // 啟動
+        init();
+
+    </script>
+</body>
+</html>
